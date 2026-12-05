@@ -50,6 +50,10 @@ type Message struct {
 	Timestamp time.Time `json:"timestamp"`
 	ID        string    `json:"id"`
 	Extra     map[string][]any
+
+	// OriginalUsername is the sender's name as given by the source bridge, before
+	// RemoteNickFormat is applied. Set by the gateway for each destination.
+	OriginalUsername string `json:"original_username,omitempty"`
 }
 
 func (m Message) ParentNotFound() bool {

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/matterbridge-org/matterbridge/bridge"
 	"github.com/matterbridge-org/matterbridge/bridge/config"
 	"github.com/matterbridge-org/matterbridge/bridge/helper"
@@ -25,6 +26,20 @@ type Btelegram struct {
 	c *tgbotapi.BotAPI
 	*bridge.Config
 	avatarMap map[string]string // keep cache of userid and avatar sha
+
+	// sentMsgs remembers who wrote the messages we relayed (key: chat/message id).
+	sentMsgs *lru.Cache[string, sentMsg]
+}
+
+// sentMsg remembers who wrote a message relayed by this bridge, and what it
+// said, so replies to it can be quoted without parsing the relayed text.
+type sentMsg struct {
+	nick string
+	text string
+}
+
+func sentMsgKey(chatID int64, messageID string) string {
+	return strconv.FormatInt(chatID, 10) + "/" + messageID
 }
 
 func New(cfg *bridge.Config) bridge.Bridger {
@@ -38,7 +53,8 @@ func New(cfg *bridge.Config) bridge.Bridger {
 			log.Fatalf("Telegram bridge configured to convert .tgs files to '%s', but %s doesn't support it.", tgsConvertFormat, helper.LottieBackend())
 		}
 	}
-	return &Btelegram{Config: cfg, avatarMap: make(map[string]string)}
+	sentMsgs, _ := lru.New[string, sentMsg](2000)
+	return &Btelegram{Config: cfg, avatarMap: make(map[string]string), sentMsgs: sentMsgs}
 }
 
 func (b *Btelegram) Connect() error {
@@ -118,7 +134,30 @@ func (b *Btelegram) getIds(channel string) (int64, int, error) {
 	return chatid, topicid, nil
 }
 
+// Send sends msg and remembers who wrote it, so that a reply to the relayed
+// message can be quoted with the original sender's name instead of the bot's.
 func (b *Btelegram) Send(msg config.Message) (string, error) {
+	id, err := b.send(msg)
+	if err != nil || msg.OriginalUsername == "" || msg.Event != "" {
+		return id, err
+	}
+	if id == "" {
+		id = msg.ID // an edit keeps the ID of the message it edits
+	}
+	if id == "" {
+		return id, err
+	}
+	if chatid, _, idErr := b.getIds(msg.Channel); idErr == nil {
+		text := msg.Text
+		if r := []rune(text); len(r) > 500 {
+			text = string(r[:500])
+		}
+		b.sentMsgs.Add(sentMsgKey(chatid, id), sentMsg{nick: msg.OriginalUsername, text: text})
+	}
+	return id, err
+}
+
+func (b *Btelegram) send(msg config.Message) (string, error) {
 	b.Log.Debugf("=> Receiving %#v", msg)
 
 	chatid, topicid, err := b.getIds(msg.Channel)

@@ -180,6 +180,7 @@ func (gw *Gateway) SendMessage( //nolint:gocyclo,funlen
 		msg.Channel = channel.Name
 	}
 
+	msg.OriginalUsername = rmsg.Username
 	gw.modifyAvatar(&msg, dest)
 	errNick := gw.modifyUsername(&msg, dest)
 

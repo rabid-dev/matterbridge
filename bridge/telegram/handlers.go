@@ -126,6 +126,24 @@ func (b *Btelegram) handleQuoting(rmsg *config.Message, message *tgbotapi.Messag
 			// Captions added by this bridge end with an invisible character
 			// (see handleUploadFile); drop it so the quote has no blank line.
 			quote = strings.TrimSpace(strings.ReplaceAll(quote, "\u200b", ""))
+			// Replying to a message relayed by this bot: quote the original sender
+			// instead of the bot.
+			if from := message.ReplyToMessage.From; from != nil && b.c != nil && from.ID == b.c.Self.ID {
+				key := sentMsgKey(message.Chat.ID, strconv.Itoa(message.ReplyToMessage.MessageID))
+				if sm, ok := b.sentMsgs.Get(key); ok {
+					usernameReply = sm.nick
+					quote = strings.TrimSpace(sm.text)
+				} else {
+					// Not remembered (e.g. relayed before a restart): fall back to the
+					// "name:" prefix that RemoteNickFormat puts at the start.
+					first, rest, _ := strings.Cut(quote, "\n")
+					first = strings.TrimSpace(first)
+					if name := strings.TrimSuffix(first, ":"); name != first && name != "" {
+						usernameReply = name
+						quote = strings.TrimSpace(rest)
+					}
+				}
+			}
 			// Replying to a message that is only media (no text) or whose caption is
 			// just a sender name ("name:"): say what kind of media it is.
 			label := ""

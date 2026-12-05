@@ -1,0 +1,130 @@
+diff --git a/bridge/config/config.go b/bridge/config/config.go
+index 9b6ab23..b3e3dc5 100644
+--- a/bridge/config/config.go
++++ b/bridge/config/config.go
+@@ -50,6 +50,10 @@ type Message struct {
+ 	Timestamp time.Time `json:"timestamp"`
+ 	ID        string    `json:"id"`
+ 	Extra     map[string][]any
++
++	// OriginalUsername is the sender's name as given by the source bridge, before
++	// RemoteNickFormat is applied. Set by the gateway for each destination.
++	OriginalUsername string `json:"original_username,omitempty"`
+ }
+ 
+ func (m Message) ParentNotFound() bool {
+diff --git a/bridge/telegram/handlers.go b/bridge/telegram/handlers.go
+index c3b5849..4107489 100644
+--- a/bridge/telegram/handlers.go
++++ b/bridge/telegram/handlers.go
+@@ -126,6 +126,24 @@ func (b *Btelegram) handleQuoting(rmsg *config.Message, message *tgbotapi.Messag
+ 			// Captions added by this bridge end with an invisible character
+ 			// (see handleUploadFile); drop it so the quote has no blank line.
+ 			quote = strings.TrimSpace(strings.ReplaceAll(quote, "\u200b", ""))
++			// Replying to a message relayed by this bot: quote the original sender
++			// instead of the bot.
++			if from := message.ReplyToMessage.From; from != nil && b.c != nil && from.ID == b.c.Self.ID {
++				key := sentMsgKey(message.Chat.ID, strconv.Itoa(message.ReplyToMessage.MessageID))
++				if sm, ok := b.sentMsgs.Get(key); ok {
++					usernameReply = sm.nick
++					quote = strings.TrimSpace(sm.text)
++				} else {
++					// Not remembered (e.g. relayed before a restart): fall back to the
++					// "name:" prefix that RemoteNickFormat puts at the start.
++					first, rest, _ := strings.Cut(quote, "\n")
++					first = strings.TrimSpace(first)
++					if name := strings.TrimSuffix(first, ":"); name != first && name != "" {
++						usernameReply = name
++						quote = strings.TrimSpace(rest)
++					}
++				}
++			}
+ 			// Replying to a message that is only media (no text) or whose caption is
+ 			// just a sender name ("name:"): say what kind of media it is.
+ 			label := ""
+diff --git a/bridge/telegram/telegram.go b/bridge/telegram/telegram.go
+index b8665bd..8304184 100644
+--- a/bridge/telegram/telegram.go
++++ b/bridge/telegram/telegram.go
+@@ -7,6 +7,7 @@ import (
+ 	"strconv"
+ 	"strings"
+ 
++	lru "github.com/hashicorp/golang-lru/v2"
+ 	"github.com/matterbridge-org/matterbridge/bridge"
+ 	"github.com/matterbridge-org/matterbridge/bridge/config"
+ 	"github.com/matterbridge-org/matterbridge/bridge/helper"
+@@ -25,6 +26,20 @@ type Btelegram struct {
+ 	c *tgbotapi.BotAPI
+ 	*bridge.Config
+ 	avatarMap map[string]string // keep cache of userid and avatar sha
++
++	// sentMsgs remembers who wrote the messages we relayed (key: chat/message id).
++	sentMsgs *lru.Cache[string, sentMsg]
++}
++
++// sentMsg remembers who wrote a message relayed by this bridge, and what it
++// said, so replies to it can be quoted without parsing the relayed text.
++type sentMsg struct {
++	nick string
++	text string
++}
++
++func sentMsgKey(chatID int64, messageID string) string {
++	return strconv.FormatInt(chatID, 10) + "/" + messageID
+ }
+ 
+ func New(cfg *bridge.Config) bridge.Bridger {
+@@ -38,7 +53,8 @@ func New(cfg *bridge.Config) bridge.Bridger {
+ 			log.Fatalf("Telegram bridge configured to convert .tgs files to '%s', but %s doesn't support it.", tgsConvertFormat, helper.LottieBackend())
+ 		}
+ 	}
+-	return &Btelegram{Config: cfg, avatarMap: make(map[string]string)}
++	sentMsgs, _ := lru.New[string, sentMsg](2000)
++	return &Btelegram{Config: cfg, avatarMap: make(map[string]string), sentMsgs: sentMsgs}
+ }
+ 
+ func (b *Btelegram) Connect() error {
+@@ -118,7 +134,30 @@ func (b *Btelegram) getIds(channel string) (int64, int, error) {
+ 	return chatid, topicid, nil
+ }
+ 
++// Send sends msg and remembers who wrote it, so that a reply to the relayed
++// message can be quoted with the original sender's name instead of the bot's.
+ func (b *Btelegram) Send(msg config.Message) (string, error) {
++	id, err := b.send(msg)
++	if err != nil || msg.OriginalUsername == "" || msg.Event != "" {
++		return id, err
++	}
++	if id == "" {
++		id = msg.ID // an edit keeps the ID of the message it edits
++	}
++	if id == "" {
++		return id, err
++	}
++	if chatid, _, idErr := b.getIds(msg.Channel); idErr == nil {
++		text := msg.Text
++		if r := []rune(text); len(r) > 500 {
++			text = string(r[:500])
++		}
++		b.sentMsgs.Add(sentMsgKey(chatid, id), sentMsg{nick: msg.OriginalUsername, text: text})
++	}
++	return id, err
++}
++
++func (b *Btelegram) send(msg config.Message) (string, error) {
+ 	b.Log.Debugf("=> Receiving %#v", msg)
+ 
+ 	chatid, topicid, err := b.getIds(msg.Channel)
+diff --git a/gateway/gateway.go b/gateway/gateway.go
+index a32ef4c..44159bc 100644
+--- a/gateway/gateway.go
++++ b/gateway/gateway.go
+@@ -180,6 +180,7 @@ func (gw *Gateway) SendMessage( //nolint:gocyclo,funlen
+ 		msg.Channel = channel.Name
+ 	}
+ 
++	msg.OriginalUsername = rmsg.Username
+ 	gw.modifyAvatar(&msg, dest)
+ 	errNick := gw.modifyUsername(&msg, dest)
+ 
