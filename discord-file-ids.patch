@@ -1,0 +1,63 @@
+diff --git a/bridge/discord/webhook.go b/bridge/discord/webhook.go
+index 2855704..6ce60d2 100644
+--- a/bridge/discord/webhook.go
++++ b/bridge/discord/webhook.go
+@@ -66,7 +66,11 @@ func (b *Bdiscord) webhookSendTextOnly(msg *config.Message, channelID string) (s
+ 	return strings.Join(msgIds, ";"), nil
+ }
+ 
+-func (b *Bdiscord) webhookSendFilesOnly(msg *config.Message, channelID string) error {
++// webhookSendFilesOnly sends every attached file as its own webhook message.
++// It returns the ID of the first message sent (if any), so that callers can
++// register it and later replies to the file can be bridged.
++func (b *Bdiscord) webhookSendFilesOnly(msg *config.Message, channelID string) (string, error) {
++	firstID := ""
+ 	for _, f := range msg.Extra["file"] {
+ 		fi := f.(config.FileInfo) //nolint:forcetypeassert
+ 		file := discordgo.File{
+@@ -76,9 +80,9 @@ func (b *Bdiscord) webhookSendFilesOnly(msg *config.Message, channelID string) e
+ 		}
+ 		content := fi.Comment
+ 
+-		// Cannot use the resulting ID for any edits anyway, so throw it away.
+-		// This has to be re-enabled when we implement message deletion.
+-		_, err := b.transmitter.Send(
++		// The resulting ID is not usable for edits, but it is needed to map
++		// replies to this message (see webhookSend).
++		res, err := b.transmitter.Send(
+ 			channelID,
+ 			&discordgo.WebhookParams{
+ 				Username:        msg.Username,
+@@ -90,10 +94,13 @@ func (b *Bdiscord) webhookSendFilesOnly(msg *config.Message, channelID string) e
+ 		)
+ 		if err != nil {
+ 			b.Log.Errorf("Could not send file %#v for message %#v: %s", file, msg, err)
+-			return err
++			return "", err
++		}
++		if firstID == "" && res != nil {
++			firstID = res.ID
+ 		}
+ 	}
+-	return nil
++	return firstID, nil
+ }
+ 
+ // webhookSend send one or more message via webhook, taking care of file
+@@ -118,7 +125,15 @@ func (b *Bdiscord) webhookSend(msg *config.Message, channelID string) (string, e
+ 	}
+ 
+ 	if err == nil && msg.Extra != nil {
+-		err = b.webhookSendFilesOnly(msg, channelID)
++		var fileID string
++		fileID, err = b.webhookSendFilesOnly(msg, channelID)
++		// A message without text (only files) would otherwise be sent with no
++		// ID, so replies to it could never be linked to it. Text messages keep
++		// their own ID(s); IDs are not combined because the gateway matches a
++		// message by its complete ID string.
++		if res == "" {
++			res = fileID
++		}
+ 	}
+ 
+ 	return res, err

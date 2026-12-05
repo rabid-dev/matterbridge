@@ -1,0 +1,67 @@
+diff --git a/bridge/telegram/handlers.go b/bridge/telegram/handlers.go
+index c441cf4..a849472 100644
+--- a/bridge/telegram/handlers.go
++++ b/bridge/telegram/handlers.go
+@@ -123,6 +123,24 @@ func (b *Btelegram) handleQuoting(rmsg *config.Message, message *tgbotapi.Messag
+ 			if quote == "" {
+ 				quote = message.ReplyToMessage.Caption
+ 			}
++			// Replying to a media-only message (no text, no caption): describe the
++			// media instead of quoting an empty string.
++			if quote == "" {
++				switch r := message.ReplyToMessage; {
++				case r.Photo != nil:
++					quote = "📷 imagen"
++				case r.Sticker != nil:
++					quote = "sticker"
++				case r.Animation != nil:
++					quote = "GIF"
++				case r.Video != nil, r.VideoNote != nil:
++					quote = "🎥 video"
++				case r.Voice != nil, r.Audio != nil:
++					quote = "🎵 audio"
++				case r.Document != nil:
++					quote = "📎 " + r.Document.FileName
++				}
++			}
+ 			rmsg.Text = b.handleQuote(rmsg.Text, usernameReply, quote)
+ 		}
+ 	}
+@@ -554,7 +572,25 @@ func (b *Btelegram) handleUploadFile(msg *config.Message, chatid int64, threadid
+ 		}
+ 	}
+ 
+-	for _, f := range msg.Extra["file"] {
++	// Bridges like Discord send the text and the files separately, so the files
++	// carry no comment and the text (and the sender's name) would be lost.
++	// Use the message text as the caption of the first file. Telegram limits
++	// captions to 1024 characters, so longer texts go in a separate message.
++	// A zero-width space is used when there is no text so that the caption
++	// still shows the sender's name.
++	caption := ""
++	if msg.Text != "" {
++		if len([]rune(msg.Text)) <= 900 {
++			caption = msg.Text
++		} else if _, err := b.sendMessage(chatid, threadid, msg.Username, msg.Text, parentID); err != nil {
++			b.Log.Errorf("sendMessage failed: %s", err)
++		}
++	}
++	if caption == "" {
++		caption = "\u200b"
++	}
++
++	for i, f := range msg.Extra["file"] {
+ 		fi := f.(config.FileInfo)
+ 		file := tgbotapi.FileBytes{
+ 			Name:  fi.Name,
+@@ -565,6 +601,10 @@ func (b *Btelegram) handleUploadFile(msg *config.Message, chatid int64, threadid
+ 			fi.Comment = makeHTML(html.EscapeString(fi.Comment))
+ 		}
+ 
++		if i == 0 && fi.Comment == "" {
++			fi.Comment = caption
++		}
++
+ 		if !equal {
+ 			dc := tgbotapi.NewInputMediaDocument(file)
+ 			if fi.Comment != "" {
