@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - master
-      - fix/nombre-del-bug
+      - custom
     tags:
       - 'v*'
   pull_request:
