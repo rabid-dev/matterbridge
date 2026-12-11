@@ -1,0 +1,34 @@
+diff --git a/bridge/discord/helpers.go b/bridge/discord/helpers.go
+index ab3b587..f847547 100644
+--- a/bridge/discord/helpers.go
++++ b/bridge/discord/helpers.go
+@@ -77,9 +77,28 @@ func (b *Bdiscord) getGuildMemberByNick(nick string) (*discordgo.Member, error)
+ 	b.membersMutex.RLock()
+ 	defer b.membersMutex.RUnlock()
+ 
+-	if member, ok := b.nickMemberMap[strings.TrimSpace(nick)]; ok {
++	nick = strings.TrimSpace(nick)
++	if member, ok := b.nickMemberMap[nick]; ok {
+ 		return member, nil
+ 	}
++
++	// No exact match: fall back to a case-insensitive one, but only if it is
++	// unambiguous (all the matching names belong to the same member).
++	var found *discordgo.Member
++	for name, member := range b.nickMemberMap {
++		if !strings.EqualFold(name, nick) {
++			continue
++		}
++		if found != nil && found.User.ID != member.User.ID {
++			found = nil
++			break
++		}
++		found = member
++	}
++	if found != nil {
++		return found, nil
++	}
++
+ 	return nil, errors.New("Couldn't find guild member with nick " + nick) // This will most likely get ignored by the caller
+ }
+ 
